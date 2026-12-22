@@ -1,0 +1,126 @@
+# Home SOC Lab — Wazuh single-node stack (Docker)
+#
+# Mirrors the official Wazuh single-node Docker deployment layout
+# (https://github.com/wazuh/wazuh-docker, single-node) with the standard
+# official images and ports:
+#   * wazuh.manager   — manager / analysis engine   (1514, 1515, 514/udp, 55000)
+#   * wazuh.indexer   — OpenSearch-based indexer    (9200)
+#   * wazuh.dashboard — web UI                      (443)
+#
+# Before the first `docker compose up -d`, generate the self-signed
+# certificates (see SETUP.md, step 1). The `wazuh-certs-generator`
+# service below does this into the shared `wazuh_certs` volume.
+#
+# Author: Yazan Daseh — Home SOC Lab portfolio project.
+# NOTE: This stack is documented for reproduction. See the project
+# README "Status" section for what was and was not executed.
+
+version: "3.7"
+
+x-wazuh-environment: &wazuh-environment
+  INDEXER_USERNAME: "admin"
+  INDEXER_PASSWORD: "SecretPassword"        # CHANGE ME — lab only
+  FILEBEAT_SSL_VERIFICATION_MODE: "full"
+  SSL_CERTIFICATE_AUTHORITIES: "/etc/ssl/root-ca.pem"
+  SSL_CERTIFICATE: "/etc/ssl/filebeat.pem"
+  SSL_KEY: "/etc/ssl/filebeat.key"
+
+services:
+  wazuh.certs-generator:
+    image: wazuh/wazuh-certs-generator:0.0.2
+    hostname: wazuh-certs-generator
+    volumes:
+      - wazuh_certs:/certificates/
+      - ./config/wazuh_indexer_ssl_certs.yaml:/config/certs.yml
+    environment:
+      - SSL_ADMIN_USER=admin
+      - SSL_ADMIN_PWD=SecretPassword        # CHANGE ME — must match indexer
+
+  wazuh.manager:
+    image: wazuh/wazuh-manager:4.9.2
+    hostname: wazuh.manager
+    restart: always
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 655360
+        hard: 655360
+    ports:
+      - "1514:1514"          # agent communication
+      - "1515:1515"          # agent enrollment
+      - "514:514/udp"        # syslog
+      - "55000:55000"        # Wazuh API
+    environment:
+      <<: *wazuh-environment
+    volumes:
+      - wazuh_api_configuration:/var/ossec/api/configuration
+      - wazuh_api_ssl:/var/ossec/api/configuration/ssl
+      - wazuh_etc:/var/ossec/etc
+      - wazuh_logs:/var/ossec/logs
+      - wazuh_queue:/var/ossec/queue
+      - wazuh_var_multigroups:/var/ossec/var/multigroups
+      - wazuh_integrations:/var/ossec/integrations
+      - wazuh_active_response:/var/ossec/active-response/bin
+      - wazuh_agentless:/var/ossec/agentless
+      - wazuh_wodles:/var/ossec/wodles
+      - filebeat_etc:/etc/filebeat
+      - filebeat_var:/var/lib/filebeat
+      - wazuh_certs:/etc/ssl:ro
+
+  wazuh.indexer:
+    image: wazuh/wazuh-indexer:4.9.2
+    hostname: wazuh.indexer
+    restart: always
+    ports:
+      - "9200:9200"
+    environment:
+      - "OPENSEARCH_JAVA_OPTS=-Xms1g -Xmx1g"
+      - "DISABLE_INSTALL_DEMO_CONFIG=true"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 655360
+        hard: 655360
+    volumes:
+      - wazuh-indexer-data:/var/lib/wazuh-indexer
+      - wazuh_certs:/usr/share/wazuh-indexer/certs:ro
+
+  wazuh.dashboard:
+    image: wazuh/wazuh-dashboard:4.9.2
+    hostname: wazuh.dashboard
+    restart: always
+    ports:
+      - "443:5601"
+    environment:
+      - INDEXER_USERNAME=admin
+      - INDEXER_PASSWORD=SecretPassword     # CHANGE ME — must match indexer
+      - WAZUH_API_URL=https://wazuh.manager
+      - DASHBOARD_USERNAME=kibanaserver
+      - DASHBOARD_PASSWORD=KibanaServer     # CHANGE ME — lab only
+      - API_USERNAME=wazuh-wui
+      - API_PASSWORD=MyS3cr37P450r.*-        # CHANGE ME — lab only
+    volumes:
+      - wazuh_certs:/usr/share/wazuh-dashboard/certs:ro
+    depends_on:
+      - wazuh.indexer
+      - wazuh.manager
+
+volumes:
+  wazuh_certs:
+  wazuh_api_configuration:
+  wazuh_api_ssl:
+  wazuh_etc:
+  wazuh_logs:
+  wazuh_queue:
+  wazuh_var_multigroups:
+  wazuh_integrations:
+  wazuh_active_response:
+  wazuh_agentless:
+  wazuh_wodles:
+  filebeat_etc:
+  filebeat_var:
+  wazuh-indexer-data:

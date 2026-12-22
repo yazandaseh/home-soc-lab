@@ -1,0 +1,171 @@
+<!--
+  Sysmon configuration for the Home SOC Lab Windows endpoint.
+
+  Structure and rule style follow the widely used SwiftOnSecurity
+  sysmon-config (https://github.com/SwiftOnSecurity/sysmon-config),
+  trimmed for a single-endpoint lab and annotated for the detections
+  in ../detections/. It is a starting point for reproduction, tuned
+  toward the telemetry used in this project:
+    * Event ID 10 (ProcessAccess) on lsass.exe      -> INV-002
+    * Event ID 7  (ImageLoad) credential DLLs        -> INV-002
+    * Event ID 13 (RegistryEvent) service ImagePath  -> INV-003
+    * Event ID 17/18 (PipeEvent) \ntsvcs / \PSEXESVC -> INV-003
+
+  Install:  sysmon.exe -accepteula -i sysmonconfig.xml
+  Update:   sysmon.exe -c sysmonconfig.xml
+  Author: Yazan Daseh — Home SOC Lab portfolio project.
+-->
+<Sysmon schemaversion="4.90">
+  <HashAlgorithms>md5,sha256,IMPHASH</HashAlgorithms>
+  <CheckRevocation/>
+  <DnsLookup>False</DnsLookup>
+  <ArchiveDirectory>SysmonArchive</ArchiveDirectory>
+  <EventFiltering>
+
+    <!-- Event ID 1: Process creation — log all, with command lines -->
+    <RuleGroup name="" groupRelation="or">
+      <ProcessCreate onmatch="include">
+        <Image name="technique_id=T1059,technique_name=Command and Scripting Interpreter" condition="end with">powershell.exe</Image>
+        <Image condition="end with">cmd.exe</Image>
+        <Image condition="end with">wscript.exe</Image>
+        <Image condition="end with">cscript.exe</Image>
+        <Image condition="end with">mshta.exe</Image>
+        <Image condition="end with">rundll32.exe</Image>
+        <Image condition="end with">regsvr32.exe</Image>
+        <Image condition="end with">whoami.exe</Image>
+        <Image condition="end with">net.exe</Image>
+        <Image condition="end with">net1.exe</Image>
+        <Image condition="end with">mimikatz.exe</Image>
+        <ParentImage condition="end with">services.exe</ParentImage>
+        <ParentImage condition="end with">wmiprvse.exe</ParentImage>
+      </ProcessCreate>
+    </RuleGroup>
+    <RuleGroup name="" groupRelation="or">
+      <ProcessCreate onmatch="exclude">
+        <Image condition="is">C:\Windows\System32\svchost.exe</Image>
+      </ProcessCreate>
+    </RuleGroup>
+
+    <!-- Event ID 2: File creation time changed (timestomping) -->
+    <RuleGroup name="" groupRelation="or">
+      <FileCreateTime onmatch="include">
+        <Image condition="end with">powershell.exe</Image>
+        <Image condition="end with">cmd.exe</Image>
+      </FileCreateTime>
+    </RuleGroup>
+
+    <!-- Event ID 3: Network connections from scripting / LOLBin processes -->
+    <RuleGroup name="" groupRelation="or">
+      <NetworkConnect onmatch="include">
+        <Image name="technique_id=T1071,technique_name=Application Layer Protocol" condition="end with">powershell.exe</Image>
+        <Image condition="end with">cmd.exe</Image>
+        <Image condition="end with">mshta.exe</Image>
+        <Image condition="end with">rundll32.exe</Image>
+        <Image condition="end with">wscript.exe</Image>
+        <Image condition="end with">cscript.exe</Image>
+      </NetworkConnect>
+    </RuleGroup>
+
+    <!-- Event ID 5: Process terminated -->
+    <RuleGroup name="" groupRelation="or">
+      <ProcessTerminate onmatch="include">
+        <Image condition="end with">mimikatz.exe</Image>
+      </ProcessTerminate>
+    </RuleGroup>
+
+    <!-- Event ID 7: Image loaded — credential-access DLL set (Mimikatz in
+         PowerShell loads samlib.dll, vaultcli.dll, cryptdll.dll, WinSCard.dll) -->
+    <RuleGroup name="" groupRelation="or">
+      <ImageLoad onmatch="include">
+        <Image condition="end with">powershell.exe</Image>
+        <ImageLoaded name="technique_id=T1003.001,technique_name=LSASS Memory" condition="end with">samlib.dll</ImageLoaded>
+        <ImageLoaded condition="end with">vaultcli.dll</ImageLoaded>
+        <ImageLoaded condition="end with">cryptdll.dll</ImageLoaded>
+        <ImageLoaded condition="end with">winscard.dll</ImageLoaded>
+      </ImageLoad>
+    </RuleGroup>
+    <RuleGroup name="" groupRelation="or">
+      <ImageLoad onmatch="exclude">
+        <Signed condition="is">true</Signed>
+      </ImageLoad>
+    </RuleGroup>
+
+    <!-- Event ID 8: CreateRemoteThread (injection) -->
+    <RuleGroup name="" groupRelation="or">
+      <CreateRemoteThread onmatch="include">
+        <TargetImage condition="end with">lsass.exe</TargetImage>
+        <TargetImage condition="end with">explorer.exe</TargetImage>
+        <TargetImage condition="end with">svchost.exe</TargetImage>
+      </CreateRemoteThread>
+    </RuleGroup>
+
+    <!-- Event ID 10: ProcessAccess — LSASS access is the INV-002 signal;
+         capture any non-system process opening lsass with read rights -->
+    <RuleGroup name="" groupRelation="or">
+      <ProcessAccess onmatch="include">
+        <TargetImage name="technique_id=T1003.001,technique_name=LSASS Memory" condition="image">lsass.exe</TargetImage>
+        <TargetImage condition="image">csrss.exe</TargetImage>
+        <TargetImage condition="image">winlogon.exe</TargetImage>
+      </ProcessAccess>
+    </RuleGroup>
+    <RuleGroup name="" groupRelation="or">
+      <ProcessAccess onmatch="exclude">
+        <SourceImage condition="is">C:\Windows\System32\svchost.exe</SourceImage>
+        <SourceImage condition="is">C:\Windows\System32\services.exe</SourceImage>
+        <SourceImage condition="is">C:\Windows\System32\lsass.exe</SourceImage>
+        <SourceImage condition="is">C:\Windows\System32\wininit.exe</SourceImage>
+      </ProcessAccess>
+    </RuleGroup>
+
+    <!-- Event ID 11: File created — executables/scripts in user-writable paths -->
+    <RuleGroup name="" groupRelation="or">
+      <FileCreate onmatch="include">
+        <TargetFilename condition="contains">\AppData\</TargetFilename>
+        <TargetFilename condition="contains">\ProgramData\</TargetFilename>
+        <TargetFilename condition="end with">.exe</TargetFilename>
+        <TargetFilename condition="end with">.ps1</TargetFilename>
+        <TargetFilename condition="end with">.dll</TargetFilename>
+      </FileCreate>
+    </RuleGroup>
+
+    <!-- Event ID 12/13/14: Registry — service creation and Run keys.
+         The services\*\ImagePath rule is the INV-003 PsExec signal. -->
+    <RuleGroup name="" groupRelation="or">
+      <RegistryEvent onmatch="include">
+        <TargetObject name="technique_id=T1569.002,technique_name=Service Execution" condition="contains">\System\CurrentControlSet\services\</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\Run</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\RunOnce</TargetObject>
+        <TargetObject condition="contains">\Policies\Explorer\Run</TargetObject>
+      </RegistryEvent>
+    </RuleGroup>
+
+    <!-- Event ID 17/18: Named pipes — PsExec uses \PSEXESVC and the
+         service control manager pipe \ntsvcs (INV-003) -->
+    <RuleGroup name="" groupRelation="or">
+      <PipeEvent onmatch="include">
+        <PipeName name="technique_id=T1021.002,technique_name=SMB/Windows Admin Shares" condition="is">\PSEXESVC</PipeName>
+        <PipeName condition="is">\ntsvcs</PipeName>
+        <PipeName condition="contains">\msagent_</PipeName>
+        <PipeName condition="contains">\postex_</PipeName>
+      </PipeEvent>
+    </RuleGroup>
+
+    <!-- Event ID 22: DNS queries by scripting processes -->
+    <RuleGroup name="" groupRelation="or">
+      <DnsQuery onmatch="include">
+        <Image condition="end with">powershell.exe</Image>
+        <Image condition="end with">cmd.exe</Image>
+        <Image condition="end with">mshta.exe</Image>
+      </DnsQuery>
+    </RuleGroup>
+
+    <!-- Event ID 25: Process tampering (hollowing / herpaderping) -->
+    <RuleGroup name="" groupRelation="or">
+      <ProcessTampering onmatch="include">
+        <Type condition="is">Image is replaced</Type>
+        <Type condition="is">Image is locked for access</Type>
+      </ProcessTampering>
+    </RuleGroup>
+
+  </EventFiltering>
+</Sysmon>
